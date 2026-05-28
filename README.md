@@ -1,97 +1,158 @@
 # gemini-dynatrace-agent
 
-A Gemini 2.0 Flash agent on Vertex AI that investigates **Dynatrace** problems end-to-end (DQL → root cause → ranked remediation with idempotency keys) via the official **Dynatrace MCP server**, with an optional **agent-safety-mcp** guardrail layer.
+An incident root-cause-analysis agent built on **Google Cloud Agent
+Builder (ADK)**, **Vertex AI Gemini 2.5 Flash**, and the **Dynatrace MCP
+server** (`@dynatrace-oss/dynatrace-mcp-server`).
 
-Built for the Google Cloud Rapid Agent Hackathon — Dynatrace track.
+You name a problem ("what is the root cause of P-2401?"). The agent reads
+the problem, its root-cause entity, that entity's recent logs, and a
+confirming DQL aggregation, then returns a **ROOT CAUSE** analysis with
+byte-for-byte evidence: the exact problem title, the exact severityLevel,
+the exact entity names, the exact log lines, the exact timestamps, and a
+ready-to-run DQL query. No paraphrasing.
 
-## Architecture
+Built for the Google Cloud Rapid Agent Hackathon, Dynatrace partner
+track. Deadline: 2026-06-11.
+
+## What it does
+
+The agent uses five read-only operations the Dynatrace MCP server
+exposes:
+
+1. `list_problems(status)` lists the open problems with their problemId,
+   title, and severityLevel.
+2. `get_problem_details(problem_id)` reads the title, severityLevel,
+   impactLevel, status, startTime, rootCauseEntity, and impactedEntities.
+3. `find_entity(name_or_id)` resolves the root-cause entity to its
+   entityId, displayName, and type.
+4. `get_logs_for_entity(entity_id)` reads the entity's most recent log
+   records (each has a `timestamp`, a `level`, and `content`).
+5. `execute_dql(query)` runs a confirming aggregation over Grail.
+
+The answer is five labeled sections: **ROOT CAUSE**, **EVIDENCE**,
+**IMPACT**, **DQL**, **NEXT STEP**. Every problem id, title,
+severityLevel, entity name, log line, timestamp, and DQL query is
+byte-for-byte from a tool result. An unknown problem id is reported as
+**UNKNOWN** with no invented evidence. The agent is read-only: it
+diagnoses, it never closes a problem or restarts a service.
+
+## Demo scenario
+
+Ask: `What is the root cause of problem P-2401?`
+
+The agent:
+1. Lists two open problems (`P-2401`, `P-2402`).
+2. Reads `P-2401` ("High CPU saturation on checkout-service"):
+   severityLevel `RESOURCE_CONTENTION`, root-cause entity
+   `SERVICE-CHECKOUT`, startTime `2026-05-28T05:40:00Z`.
+3. Resolves `SERVICE-CHECKOUT` to `checkout-service` (type `SERVICE`).
+4. Reads its logs: most recent is `[ERROR] GC overhead limit exceeded;
+   CPU at 98% for 120s` at `2026-05-28T05:42:11Z`.
+5. Runs a confirming DQL aggregation (143 ERROR records).
+6. Returns **ROOT CAUSE: checkout-service (SERVICE-CHECKOUT)** with the
+   verbatim title, the log line, the timestamps, and the DQL query all
+   quoted exactly.
+
+**Live demo:** https://gemini-dynatrace-agent-1030412920700.us-central1.run.app
+(stub mode, no credentials needed).
+
+## Quickstart (stub mode, zero cloud setup)
+
+```sh
+python -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+
+# Run the deterministic smoke (no LLM call, no Dynatrace creds needed)
+.venv/bin/python smoke.py
+
+# Run the test suite
+.venv/bin/pytest -q
+```
+
+Stub mode is the default. The five tools return hand-written fixtures
+shaped exactly like the Dynatrace MCP server's responses, so agent
+behavior is identical between stub and real mode.
+
+## Real mode (live Dynatrace MCP server + Vertex AI Gemini)
+
+In real mode the agent is wired to the live Dynatrace MCP server over
+stdio via an ADK `McpToolset`. Set:
+
+```sh
+# Switch off stub mode -> the agent uses the Dynatrace MCP server
+export GEMINI_DYNATRACE_STUB=0
+
+# Dynatrace (the MCP server reads these)
+export DT_ENVIRONMENT="https://abc12345.apps.dynatrace.com"
+export DT_PLATFORM_TOKEN="<platform-token>"
+
+# Vertex AI Gemini
+export GOOGLE_CLOUD_PROJECT="my-gcp-project"
+export GOOGLE_CLOUD_LOCATION="us-central1"
+export GOOGLE_GENAI_USE_VERTEXAI=true
+```
+
+The MCP server itself is launched by ADK as:
+
+```sh
+npx -y @dynatrace-oss/dynatrace-mcp-server
+```
+
+The agent only ever calls read-only problem / entity / log / DQL
+operations, so it can diagnose but never change Dynatrace. Then:
+
+```python
+from gemini_dynatrace_agent.runner import ask
+print(ask("What is the root cause of problem P-2401?", use_llm=True).final_text)
+```
+
+## Environment variables
+
+| Variable                    | Purpose                                    | Default |
+| --------------------------- | ------------------------------------------ | ------- |
+| `GEMINI_DYNATRACE_STUB`     | `1` = fixtures, `0` = live Dynatrace MCP   | `1`     |
+| `DT_ENVIRONMENT`            | Dynatrace environment URL (real mode only) | unset   |
+| `DT_PLATFORM_TOKEN`         | Dynatrace platform token (real mode only)  | unset   |
+| `GOOGLE_CLOUD_PROJECT`      | Vertex AI project (LLM path only)          | unset   |
+| `GOOGLE_CLOUD_LOCATION`     | Vertex AI region                           | unset   |
+| `GOOGLE_GENAI_USE_VERTEXAI` | `true` to use Vertex AI Gemini             | unset   |
+
+## Output contract
+
+Five sections, in order, from `src/gemini_dynatrace_agent/prompt.py`.
+
+- **ROOT CAUSE**: the root-cause entity (displayName + entityId) and the
+  problem id, title, and verbatim severityLevel/status.
+- **EVIDENCE**: the most recent log content, level, and timestamp, plus
+  the `execute_dql` count.
+- **IMPACT**: which entities are impacted and since when, quoting the
+  impacted entity names and the startTime.
+- **DQL**: the verbatim DQL query to paste into Grail to confirm.
+- **NEXT STEP**: one concrete action.
+
+## Repo layout
 
 ```
-+--------------+          +---------------------+
-|   Browser    |  chat    |  ADK web UI on      |
-|  (judge)     +--------->|  Cloud Run          |
-+--------------+          +----------+----------+
-                                     |
-                                     | function-calling loop
-                                     v
-                          +----------+----------+
-                          |  Gemini 2.0 Flash   |
-                          |  on Vertex AI       |
-                          +----------+----------+
-                                     |
-                  MCP stdio          |        MCP streamable-http
-        +------------------+         |         +-----------------------+
-        | Dynatrace MCP    |<--------+-------->| agent-safety-mcp      |
-        | (DT_ENVIRONMENT) |                   | (optional guardrails) |
-        +--------+---------+                   +-----------------------+
-                 |
-                 | Platform token or OAuth client credentials
-                 v
-        +--------+---------+
-        | Dynatrace        |
-        | problems + DQL   |
-        +------------------+
+src/gemini_dynatrace_agent/
+  __init__.py
+  agent.py     # build_agent() -> ADK LlmAgent with Dynatrace tools
+  prompt.py    # 5-section system prompt (ROOT CAUSE/EVIDENCE/...)
+  runner.py    # ask() with use_llm toggle for tests vs Vertex AI
+  stubs.py     # fixtures shaped like the Dynatrace MCP server
+  tools.py     # 5 tools + real-mode McpToolset wiring
+
+tests/
+  conftest.py
+  test_tools.py
+  test_agent.py
+
+smoke.py        # end-to-end stub-mode smoke test
+main.py         # FastAPI entry for Cloud Run
+Procfile
+pyproject.toml
+LICENSE         # MIT
 ```
-
-- **Investigation-shaped**: the system prompt forces list_problems → execute_dql → summarize root cause with evidence.
-- **Safe DQL**: every generated DQL goes through `verify_dql` before `execute_dql`.
-- **Idempotent remediation**: every step of the ranked fix punch-list gets a deterministic idempotency key so downstream systems can dedupe replays.
-- **Safety layer**: validate_args / check_egress / diff_snapshot live in a separate MCP service for layered defense.
-
-## Local dev
-
-Requires Python 3.11+ and Node 22.10+ (for `npx @dynatrace-oss/dynatrace-mcp-server`).
-
-```bash
-pip install -e .
-export DT_ENVIRONMENT='https://<tenant>.apps.dynatrace.com'
-# Auth (either platform token, or OAuth client credentials):
-export DT_PLATFORM_TOKEN='...'
-# OR
-# export OAUTH_CLIENT_ID='...'
-# export OAUTH_CLIENT_SECRET='...'
-
-export GOOGLE_GENAI_USE_VERTEXAI=TRUE
-export GOOGLE_CLOUD_PROJECT=<your-project>
-export GOOGLE_CLOUD_LOCATION=us-central1
-# Optional: layer on the safety guardrails
-export AGENT_SAFETY_MCP_URL=https://agent-safety-mcp-444075785245.us-central1.run.app/mcp
-
-adk web .
-```
-
-Then open http://localhost:8000.
-
-## Deploy to Cloud Run
-
-```bash
-adk deploy cloud_run --project="$GOOGLE_CLOUD_PROJECT" \
-  --region=us-central1 --service_name=dynatrace-agent \
-  --with_ui --allow_origins='*' .
-```
-
-Set the following on the Cloud Run service:
-- `GOOGLE_GENAI_USE_VERTEXAI=TRUE`
-- `GOOGLE_CLOUD_PROJECT`
-- `GOOGLE_CLOUD_LOCATION`
-- `DT_ENVIRONMENT`
-- `DT_PLATFORM_TOKEN` (or `OAUTH_CLIENT_ID` + `OAUTH_CLIENT_SECRET`)
-- `AGENT_SAFETY_MCP_URL` (optional)
-
-## What to ask it
-
-Once deployed against a Dynatrace tenant with live problems:
-
-- "What problems opened in the last hour? For the top severity, run DQL to pull the impacted service's logs."
-- "For problem P-2026-1147, what's the likely root cause based on the trace and log evidence?"
-- "Generate a ranked remediation punch-list with an idempotency key per item."
-
-The agent calls `list_problems` / `verify_dql` / `execute_dql` / `find_entity_by_name` MCP tools and grounds every claim in real Dynatrace records.
-
-## Why this isn't an extension of pre-existing work
-
-The Rapid Agent rules require projects to be newly created during the contest period, not modifications or extensions of earlier work. The agent in this repo is brand new: every Python file in `agent/` was written from scratch during the contest window, and the git history starts inside that window. The two MCP servers it talks to (`@dynatrace-oss/dynatrace-mcp-server`, published by Dynatrace, and `agent-safety-mcp`) are consumed strictly over their public MCP protocol interface. There is no fork, no vendored copy, and no source-level modification of either. They are runtime dependencies, in the same sense a Cloud Run service depends on Vertex AI. The novel contribution is the agent itself: the prompt, the investigation chain, the deterministic idempotency-key scheme, the Cloud Run packaging, and the safety-layer composition.
 
 ## License
 
-Apache 2.0
+MIT, see `LICENSE`.

@@ -1,19 +1,30 @@
 [project]
 name = "gemini-dynatrace-agent"
 version = "0.1.0"
-description = "A Gemini-on-Vertex-AI agent that uses the Dynatrace MCP server to investigate problems end-to-end with DQL, citing evidence, ranking remediation, and emitting idempotency keys."
+description = "Gemini 2.5 Flash ADK agent that performs incident root-cause analysis on Dynatrace problems via the Dynatrace MCP server, returning a ROOT CAUSE/EVIDENCE/IMPACT/DQL report with verbatim evidence."
 readme = "README.md"
-requires-python = ">=3.11"
-dependencies = [
-  "google-adk>=0.4.0",
-  "mcp>=1.0.0",
-]
-license = { text = "Apache-2.0" }
+license = { text = "MIT" }
 authors = [{ name = "Mukunda Katta" }]
+requires-python = ">=3.10"
+dependencies = [
+    "google-adk>=2.0.0",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[project.urls]
+Homepage = "https://github.com/MukundaKatta/gemini-dynatrace-agent"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["agent"]
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
