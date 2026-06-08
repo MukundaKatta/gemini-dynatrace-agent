@@ -5,7 +5,22 @@ the core verbatim-contract tests stay green in a minimal venv. CI
 installs the full deps and exercises the ADK path.
 """
 
-import pytest
+try:
+    import pytest
+except ImportError:  # pragma: no cover - keeps `unittest discover` importable
+    # The stdlib-only test path (python -m unittest discover -s tests) runs
+    # without pytest installed. Provide a tiny shim so importing this module
+    # never fails; pytest itself still drives these functions when present.
+    class _PytestShim:
+        class mark:  # noqa: N801 - mirror the pytest.mark namespace
+            @staticmethod
+            def skipif(condition, reason=""):
+                def _decorator(func):
+                    return func
+
+                return _decorator
+
+    pytest = _PytestShim()  # type: ignore[assignment]
 
 from gemini_dynatrace_agent.agent import build_agent, _ADK_AVAILABLE
 from gemini_dynatrace_agent.runner import ask
