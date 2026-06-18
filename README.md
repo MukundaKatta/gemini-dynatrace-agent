@@ -73,6 +73,25 @@ Stub mode is the default. The five tools return hand-written fixtures
 shaped exactly like the Dynatrace MCP server's responses, so agent
 behavior is identical between stub and real mode.
 
+### Zero-dependency tests
+
+The core tool-chain and the deterministic RCA renderer have a parallel
+test suite written against the Python **standard library** `unittest`
+only -- no pytest, no google-adk, no pip install. Run it on a bare
+interpreter:
+
+```sh
+GEMINI_DYNATRACE_STUB=1 PYTHONPATH=src python -m unittest discover -s tests
+```
+
+`tests/test_runner_stdlib.py` imports and exercises the real
+`gemini_dynatrace_agent` code (the five tools, the verbatim-citation
+contract, severity ranking, problem-id extraction, and the
+fleet/unknown/RCA renderers). The `.github/workflows/ci.yml` lane runs
+exactly this command (plus `python -m py_compile` and `smoke.py`) across
+Python 3.10-3.13, while `test.yml` installs the full ADK stack and runs
+the pytest suite.
+
 ## Real mode (live Dynatrace MCP server + Vertex AI Gemini)
 
 In real mode the agent is wired to the live Dynatrace MCP server over

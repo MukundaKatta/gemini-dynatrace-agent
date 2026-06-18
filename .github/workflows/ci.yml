@@ -1,0 +1,39 @@
+name: ci
+
+# Zero-dependency CI lane: compiles every module and runs the standard
+# library `unittest` suite (tests/test_runner_stdlib.py) with no pip
+# install at all. This complements test.yml (which installs the full ADK
+# stack and runs pytest) by proving the core tool-chain and the
+# deterministic RCA renderer stay green on a bare interpreter, across
+# several Python versions.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  stdlib-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Byte-compile all modules
+        run: python -m py_compile $(git ls-files '*.py')
+      - name: Run stdlib unittest suite (stub mode, no deps)
+        env:
+          GEMINI_DYNATRACE_STUB: "1"
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -p "test_runner_stdlib.py" -v
+      - name: Run deterministic smoke
+        env:
+          GEMINI_DYNATRACE_STUB: "1"
+          PYTHONPATH: src
+        run: python smoke.py
